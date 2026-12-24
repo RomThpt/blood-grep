@@ -4,6 +4,8 @@ Cette version de **bgrep 0.1.9** corrige trois écarts avec ripgrep 16 et accél
 
 Le [correctif Blood](patches/bgrep.patch) s’applique à [Blood v0.0.22](https://github.com/anomalyco/blood/tree/0d07ddcf89721ce27cff19f8a346029fc0f28937). Il s’agit d’une variante locale. Les deux binaires conservent le numéro de version amont.
 
+L’[extension pour Pi](pi/README.md) donne la priorité à bgrep pour le texte, les expressions régulières et la liste des fichiers. Elle accepte aussi les requêtes sémantiques avec une version compatible.
+
 ## Compiler et tester
 
 Prévoir Python 3.10 ou plus récent, ripgrep 16, Git, la CLI GitHub authentifiée (`gh`), Bash, tar et les [outils de compilation de Blood](https://github.com/anomalyco/blood/tree/v0.0.22#get-started). Réserver environ 4 Go d’espace libre pour les sources, les caches et les tests.
