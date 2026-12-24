@@ -1,0 +1,1055 @@
+diff --git a/apps/bgrep/README.md b/apps/bgrep/README.md
+index b58c1d7..8ffc172 100644
+--- a/apps/bgrep/README.md
++++ b/apps/bgrep/README.md
+@@ -167,7 +167,7 @@ stdin, the file name is left off unless you pass `-H`, so `-c` prints `N` instea
+ | `--unicode`, `--pcre2-unicode` | Unicode `\w`, `\d`, `\s`, `\b` and case folding (default) |
+ | `-i`, `--ignore-case` | Case-insensitive (Unicode simple case folding) |
+ | `-s`, `--case-sensitive` | Case-sensitive (default) |
+-| `-S`, `--smart-case` | Case-insensitive unless the pattern has an uppercase letter |
++| `-S`, `--smart-case` | Case-insensitive when the pattern has a literal and none of its literals is uppercase (`\p{Lu}` and `[[:upper:]]` are not literals) |
+ | `-v`, `--invert-match` | Select lines that don't match |
+ | `-w`, `--word-regexp` | Whole words only (Unicode word boundaries) |
+ | `-x`, `--line-regexp` | Whole lines only |
+diff --git a/apps/bgrep/matching_tests.blood b/apps/bgrep/matching_tests.blood
+index 8a4ba81..4d583cf 100644
+--- a/apps/bgrep/matching_tests.blood
++++ b/apps/bgrep/matching_tests.blood
+@@ -1747,23 +1747,35 @@ test "parenthesized alternation prefix hints accelerate (foo|bar)[0-9]{2,5} soun
+     assert whole_out("foo\nxxx foo\nxxx bar\n", argv_opts(["-o", "^foo|bar"])?)? == "a.txt:1:foo\na.txt:3:bar\n"
+ }
+ 
+-test "smart-case disables folding for uppercase properties (\\p{Lu}, \\p{Lt}, \\P{Lu}) via regex.analyze" {
++test "smart-case folds on literals only: classes neither enable nor block folding" {
+     assert !argv_opts(["-S", "[\\p{Lu}]"])?.ignore_case
+     assert !argv_opts(["-S", "[\\p{Lt}]"])?.ignore_case
+     assert !argv_opts(["-S", "[\\P{Lu}]"])?.ignore_case
+-    assert !argv_opts(["-S", "[]\\p{Lu}]"])?.ignore_case
+-    assert !argv_opts(["-S", "[^]\\p{Lu}]"])?.ignore_case
+-    assert !argv_opts(["-S", "foo[\\p{Lu}]"])?.ignore_case
+-    assert !argv_opts(["-S", "foo\\p{Lu}"])?.ignore_case
+-    assert argv_opts(["-S", "[\\p{Ll}]"])?.ignore_case
++    // The leading `]` is a literal member.
++    assert argv_opts(["-S", "[]\\p{Lu}]"])?.ignore_case
++    assert argv_opts(["-S", "[^]\\p{Lu}]"])?.ignore_case
++    for pat in [r"foo[\p{Lu}]", r"foo\p{Lu}", r"foo[[:upper:]]", r"\p{Lu}|x", r"[\p{Lu}-]", r"[]\w]", r"\x61", r"\n", r"(?x: \w \. )", r"\p{Lu}{2}a", r"\b{start}x", r"\.", "é"] {
++        assert argv_opts(["-S", pat.clone()])?.ignore_case
++    }
++    for pat in [r"[\p{Ll}]", r"\p{Ll}", r"\pL", r"\P{Ll}", r"\w+\s\d", r"^.*$", r"\w{2,3}?", r"\b{start-half}\w", r"\<\w\>", r"[\w--\d]", r"[\w&&[^\d]]", r"(?P<name>\w)", r"(?<name>\w)", r"(?x) \w # note\n", r"(?i)\w", r"foo\x41", r"[A-z]", r"\p{Ll}É"] {
++        assert !argv_opts(["-S", pat.clone()])?.ignore_case
++    }
++    // One literal anywhere in the pattern set decides for the whole set.
++    assert argv_opts(["-S", "-e", r"\p{Ll}", "-e", "foo"])?.ignore_case
++    assert !argv_opts(["-S", "-e", r"\p{Ll}", "-e", r"\d"])?.ignore_case
++    assert !argv_opts(["-S", "-e", "foo", "-e", "Bar"])?.ignore_case
++    // PCRE2 keeps ripgrep's plain scan: no literal is needed, and property names count.
++    assert argv_opts(["-S", "-P", r"\w"])?.ignore_case
++    assert !argv_opts(["-S", "-P", r"foo\p{Lu}"])?.ignore_case
++    assert argv_opts(["-S", "--auto-hybrid-regex", "-e", r"\w(?=x)", "-e", r"\d"])?.ignore_case
+     // POSIX bracket classes and `\\p{Uppercase}` compile and feed smart-case accurately.
+     assert !argv_opts(["-S", "[\\p{Uppercase}]"])?.ignore_case
+     assert !argv_opts(["-S", "[[:upper:]]"])?.ignore_case
+-    assert argv_opts(["-S", "[[:lower:]]"])?.ignore_case
++    assert !argv_opts(["-S", "[[:lower:]]"])?.ignore_case
+     assert whole_out("abc\nABC\né\nÉ\n", argv_opts(["-S", "[\\p{Uppercase}]"])?)? == "a.txt:2:ABC\na.txt:4:É\n"
+     assert whole_out("abc\nABC\n", argv_opts(["-S", "[[:upper:]]"])?)? == "a.txt:2:ABC\n"
+     assert whole_out("abc\nABC\n", argv_opts(["-s", "[[:lower:]]"])?)? == "a.txt:1:abc\n"
+-    assert whole_out("abc\nABC\n", argv_opts(["-S", "[[:lower:]]"])?)? == "a.txt:1:abc\na.txt:2:ABC\n"
++    assert whole_out("abc\nABC\n", argv_opts(["-S", "[[:lower:]]"])?)? == "a.txt:1:abc\n"
+     let bad_px: Options = argv_opts(["[[:bogus:]]"])?
+     assert try { let _ = Engine.new(bad_px)?; false } catch { regex.Refused { .. } => true }
+ 
+@@ -1773,12 +1785,13 @@ test "smart-case disables folding for uppercase properties (\\p{Lu}, \\p{Lt}, \\
+     assert whole_out("abc\n", argv_opts(["-S", "[\\p{Lu}]"])?)? == ""
+     assert whole_out("ABC\n", argv_opts(["-S", "[\\p{Lu}]"])?)? == "a.txt:1:ABC\n"
+     assert whole_out(sample, argv_opts(["-S", "-c", "[\\p{Lu}]"])?)? == "a.txt:2\n"
+-    assert whole_out("fooA\nFOOA\nfooa\nFOOa\n", argv_opts(["-S", "foo\\p{Lu}"])?)? == "a.txt:1:fooA\n"
++    assert whole_out("fooA\nFOOA\nfooa\nFOOa\n", argv_opts(["-S", "foo\\p{Lu}"])?)? == "a.txt:1:fooA\na.txt:2:FOOA\na.txt:3:fooa\na.txt:4:FOOa\n"
++    assert whole_out("fooA\nabc\nABC\n", argv_opts(["-S", r"\P{Ll}"])?)? == "a.txt:1:fooA\na.txt:3:ABC\n"
+ }
+ 
+ test "smart-case matches rg 16.0.0 on inline (?i:...) uppercase literals" {
+     assert !argv_opts(["-S", "(?i:FOO)bar"])?.ignore_case
+-    assert argv_opts(["-S", "(?i)[\\p{Lu}]"])?.ignore_case
++    assert !argv_opts(["-S", "(?i)[\\p{Lu}]"])?.ignore_case
+     assert !argv_opts(["-S", "(?i:foo)Bar"])?.ignore_case
+     assert !argv_opts(["-S", "(?i:a(?-i:B))"])?.ignore_case
+     assert whole_out("foobar\nFOObar\nFOOBAR\nfooBAR\n", argv_opts(["-S", "(?i:FOO)bar"])?)? == "a.txt:1:foobar\na.txt:2:FOObar\n"
+diff --git a/apps/bgrep/output/multiline.blood b/apps/bgrep/output/multiline.blood
+index 6871d6c..cdac07d 100644
+--- a/apps/bgrep/output/multiline.blood
++++ b/apps/bgrep/output/multiline.blood
+@@ -30,30 +30,6 @@ priv fn clip_subs_to_line(block_subs: [Submatch], rel_lo: u64, rel_hi: u64) -> V
+     out
+ }
+ 
+-/// Whether any block span intersects the physical line `[rel_lo..rel_hi)`.
+-priv fn line_has_span(block_subs: [Submatch], rel_lo: u64, rel_hi: u64) -> bool {
+-    for k in 0..block_subs.len {
+-        let sm: Submatch = block_subs[k]
+-        if sm.end < rel_lo { continue }
+-        if sm.start > rel_hi { break }
+-        if clip_span(sm, rel_lo, rel_hi, false) is .Some(_) { return true }
+-    }
+-    false
+-}
+-
+-/// The block spans belonging to the physical line range `[rel_lo..rel_hi)` (terminators included),
+-/// re-based to `rel_lo` and clamped to the range so multi-line matches never underflow `u64`.
+-priv fn line_spans(block_subs: [Submatch], rel_lo: u64, rel_hi: u64) -> Vec<Submatch> {
+-    let out: Vec<Submatch> = Vec.new()
+-    for k in 0..block_subs.len {
+-        let sm: Submatch = block_subs[k]
+-        if sm.end < rel_lo { continue }
+-        if sm.start > rel_hi { break }
+-        if clip_span(sm, rel_lo, rel_hi, false) is .Some(c) { out.push(c) }
+-    }
+-    out
+-}
+-
+ priv fn push_group_sep(mut out: std.bytes.Bytes, opts: Options, fmt: Format) {
+     push_context_sep(mut out, opts.context_separator, fmt)
+ }
+@@ -196,10 +172,24 @@ priv fn emit_multi_vimgrep_block(
+         }
+         return
+     }
++    if opts.replace is .Some(tpl) {
++        let caps = line_captures_for(chunk, tpl, e)
++        let (rendered, spans) = replace_line_with_spans(chunk, blk.subs.view_of(), caps, tpl, e)
++        emit_multi_vimgrep_rows(mut out, shown.view_of(), rendered.view_of(), blk, spans.view_of(), opts, fmt, e)
++    } else {
++        emit_multi_vimgrep_rows(mut out, shown.view_of(), chunk, blk, blk.subs.view_of(), opts, fmt, e)
++    }
++}
++
++/// Match coordinates refer to the displayed block, so a replacement may change both
++/// the first physical line of a match and the columns of later matches.
++priv fn emit_multi_vimgrep_rows(
++    mut out: std.bytes.Bytes, shown: [u8], chunk: [u8], blk: MultiBlock,
++    spans: [Submatch], opts: Options, fmt: Format, e: Engine,
++) {
+     let prev_off: u64 = 0
+     let cur_ln: u64 = blk.first_line
+-    for k in 0..blk.subs.len() {
+-        let sm: Submatch = blk.subs[k]
++    for sm in spans {
+         if sm.start >= prev_off {
+             cur_ln += count_byte_avx2(chunk[prev_off..sm.start], NL)
+         } else {
+@@ -208,6 +198,8 @@ priv fn emit_multi_vimgrep_block(
+         prev_off = sm.start
+         let ln: u64 = cur_ln
+         let ls: u64 = line_begin(chunk, sm.start)
++        // A deletion at a line boundary has no displayed line to intersect.
++        if sm.end == ls || (opts.replace is .Some(_) && sm.start == chunk.len) { continue }
+         let nl: u64 = std.bytes.find_byte(chunk, ls, chunk.len, NL)
+         let full_le: u64 = if nl < chunk.len { nl + 1 } else { chunk.len }
+         let line_slice: [u8] = chunk[ls..full_le]
+@@ -216,7 +208,8 @@ priv fn emit_multi_vimgrep_block(
+         let raw_hi: u64 = if sm.end < te { sm.end - ls } else { te - ls }
+         let rel_hi: u64 = if raw_hi > rel_lo { raw_hi } else { rel_lo }
+         let row_sub: Vec<Submatch> = [Submatch { start: rel_lo, end: rel_hi }]
+-        emit_multi_physical_line(mut out, shown.view_of(), ln, .Some(rel_lo + 1), blk.start + sm.start, line_slice, row_sub.view_of(), .Match, opts, fmt, e, true)
++        let offset = if opts.replace is .Some(_) { ls } else { sm.start }
++        emit_multi_physical_line(mut out, shown, ln, .Some(rel_lo + 1), blk.start + offset, line_slice, row_sub.view_of(), .Match, opts, fmt, e, true)
+     }
+ }
+ 
+@@ -253,19 +246,7 @@ priv fn emit_multi_replace_block(
+ ) -> bool {
+     let chunk: [u8] = data[blk.start..blk.full_end]
+     let caps: buf<regex.Captures> = line_captures_for(chunk, tpl, e)
+-    let rendered: std.bytes.Bytes = std.bytes.Bytes.with_capacity(chunk.len + tpl.len)
+-    let rep_subs: Vec<Submatch> = Vec.with_capacity(blk.subs.len())
+-    let at: u64 = 0
+-    let pcre_cur: PcreReplayCursor = PcreReplayCursor {}
+-    for k in 0..blk.subs.len() {
+-        let sm: Submatch = blk.subs[k]
+-        if sm.start > at { std.bytes.Bytes.push_bytes(mut rendered, chunk[at..sm.start]) }
+-        let rs: u64 = rendered.len()
+-        push_expanded_match_cur(mut rendered, chunk, sm, k, caps, tpl, e, mut pcre_cur)
+-        rep_subs.push(Submatch { start: rs, end: rendered.len() })
+-        at = sm.end
+-    }
+-    if at < chunk.len { std.bytes.Bytes.push_bytes(mut rendered, chunk[at..chunk.len]) }
++    let (rendered, rep_subs) = replace_line_with_spans(chunk, blk.subs.view_of(), caps, tpl, e)
+     let rv: [u8] = rendered.view_of()
+     if rv.len() == 0 { return open_line }
+     let first_nl: u64 = std.bytes.find_byte(rv, 0, rv.len(), NL)
+@@ -290,41 +271,40 @@ priv fn emit_multi_replace_block(
+     rv[rv.len() - 1] != fmt.term
+ }
+ 
+-/// Emits the `--json` records of one multiline block: a run of adjacent lines holding spans is one
+-/// record, while a line kept matched by an empty match right after `\n` (no span of its own) gets
+-/// its own record with `submatches: []`, matching `rg -U --json`.
++/// Emits the `--json` records of one multiline block, matching `rg -U --json`: one record per
++/// line, joined with the next line only while a span crosses the boundary. A line kept matched by
++/// an empty match right after `\n` (no span of its own) gets a record with `submatches: []`.
+ priv fn emit_multi_json_block(
+     mut out: std.bytes.Bytes, path: [u8], data: [u8], blk: MultiBlock, opts: Options, e: Engine,
+ ) {
+     let chunk: [u8] = data[blk.start..blk.full_end]
+     let jpath: std.bytes.Bytes = json_path(path, opts)
+-    let all: [Submatch] = blk.subs.view_of()
+-    let no_subs: [Submatch] = []
+-    let pos: u64 = 0
++    let subs: [Submatch] = blk.subs.view_of()
++    // Replacements read the whole block, so captures and look-around see across record borders.
++    let caps: buf<regex.Captures> = match opts.replace {
++        Option.Some(tpl) => if subs.len > 0 { line_captures_for(chunk, tpl, e) } else { std.buf.new<regex.Captures>() },
++        Option.None => std.buf.new<regex.Captures>(),
++    }
++    let pcre_cur: PcreReplayCursor = PcreReplayCursor {}
+     let ln: u64 = blk.first_line
+-    while pos < chunk.len {
+-        let nl: u64 = std.bytes.find_byte(chunk, pos, chunk.len, NL)
+-        let full_end: u64 = if nl < chunk.len { nl + 1 } else { chunk.len }
+-        if !line_has_span(all, pos, full_end) {
+-            json_line_record(mut out, jpath.view_of(), opts.line_number, ln, blk.start + pos, chunk[pos..full_end], no_subs, LineKind.Match, opts.replace, e)
+-            ln += 1
+-            pos = full_end
+-        } else {
+-            let g_end: u64 = full_end
+-            let scan: u64 = full_end
+-            while scan < chunk.len {
+-                let n2: u64 = std.bytes.find_byte(chunk, scan, chunk.len, NL)
+-                let f2: u64 = if n2 < chunk.len { n2 + 1 } else { chunk.len }
+-                if !line_has_span(all, scan, f2) { break }
+-                g_end = f2
+-                scan = f2
+-            }
+-            let gsubs: Vec<Submatch> = line_spans(all, pos, g_end)
+-            json_line_record_multi(mut out, jpath.view_of(), opts.line_number, ln, blk.start + pos, chunk[pos..g_end], gsubs.view_of(), LineKind.Match, opts.replace, e)
+-            ln += count_lines(chunk[pos..g_end])
+-            pos = g_end
++    let start: u64 = 0
++    let first: u64 = 0
++    while start < chunk.len {
++        let end: u64 = start
++        let next: u64 = first
++        let lines: u64 = 0
++        loop {
++            let nl: u64 = std.bytes.find_byte(chunk, end, chunk.len, NL)
++            end = if nl < chunk.len { nl + 1 } else { chunk.len }
++            lines += 1
++            while next < subs.len && subs[next].start < end { next += 1 }
++            if end == chunk.len || next == first || subs[next - 1].end <= end { break }
+         }
+-        if full_end == nl && nl == chunk.len { break }
++        json_record_open(mut out, jpath.view_of(), opts.line_number, ln, blk.start + start, chunk[start..end], LineKind.Match)
++        json_submatches(mut out, chunk, chunk, start, subs, first, next, caps, opts.replace, e, mut pcre_cur)
++        ln += lines
++        start = end
++        first = next
+     }
+ }
+ 
+@@ -332,7 +312,7 @@ priv fn emit_multi_json_block(
+ /// Returns whether the block left its final output line unterminated (`-r` only).
+ priv fn emit_multi_block_human(
+     mut out: std.bytes.Bytes, path: [u8], data: [u8], blk: MultiBlock,
+-    opts: Options, fmt: Format, e: Engine, allow_whole_fallback: bool, open_line: bool,
++    opts: Options, fmt: Format, e: Engine, allow_whole_fallback: bool, open_line: bool, tail: Option<MSpan>,
+ ) -> bool {
+     if opts.only_matching {
+         if open_line { push_line_term(mut out, fmt) }
+@@ -341,7 +321,16 @@ priv fn emit_multi_block_human(
+     }
+     if opts.vimgrep {
+         if open_line { push_line_term(mut out, fmt) }
+-        emit_multi_vimgrep_block(mut out, path, data, blk, opts, fmt, e, allow_whole_fallback)
++        // With -m, finish a replacement starting on a selected line even when the
++        // capture ends on the next line. Leave the context and search limits intact.
++        if tail is .Some(sp) && sp.start >= blk.start && sp.start < blk.full_end && sp.end > blk.full_end {
++            let extended = blk.clone()
++            extended.subs.push(Submatch { start: sp.start - blk.start, end: sp.end - blk.start })
++            extended.full_end = sp.block_end
++            emit_multi_vimgrep_block(mut out, path, data, extended, opts, fmt, e, allow_whole_fallback)
++        } else {
++            emit_multi_vimgrep_block(mut out, path, data, blk, opts, fmt, e, allow_whole_fallback)
++        }
+         return false
+     }
+     if opts.replace is Option.Some(tpl) {
+@@ -435,7 +424,7 @@ priv fn emit_multi_after_tail(
+         let blk: MultiBlock = MultiBlock { start, full_end: pos, first_line, line_count: 1, subs: std.mem.take(mut line.matches) }
+         if opts.json {
+             emit_multi_json_block(mut out, path, data, blk, opts, e)
+-        } else if emit_multi_block_human(mut out, path, data, blk, opts, fmt, e, true, false) {
++        } else if emit_multi_block_human(mut out, path, data, blk, opts, fmt, e, true, false, .None) {
+             push_line_term(mut out, fmt)
+         }
+     }
+@@ -537,7 +526,12 @@ priv fn search_multiline_slice_with(
+         return scan_multiline_plain_human(data, opts, e, limit, mut sink)?
+     }
+     let raw_spans: Vec<MSpan> = collect_multiline_spans(data, opts, e)?
+-    let ms: MultiScan = build_multi_scan(data, raw_spans.view_of(), limit, !opts.invert)
++    // A replacement can remove or insert newlines across adjacent vimgrep rows.
++    let join_adjacent = opts.vimgrep && opts.replace is .Some(_) && !opts.only_matching && !opts.invert && !opts.json
++    let ms: MultiScan = build_multi_scan(data, raw_spans.view_of(), limit, !opts.invert, join_adjacent)
++    let replay_tail: Option<MSpan> = if join_adjacent && ms.budget_hit && ms.total_matches < raw_spans.len() {
++        .Some(raw_spans[ms.total_matches])
++    } else { .None }
+ 
+     if opts.invert {
+         let inv: Scan = build_inverted_multiline_scan(data, ms, limit, opts.crlf)
+@@ -676,7 +670,7 @@ priv fn search_multiline_slice_with(
+             if opts.json {
+                 emit_multi_json_block(mut sink, path, data, blk, opts, e)
+             } else {
+-                open_line = emit_multi_block_human(mut sink, path, data, blk, opts, fmt, e, ms.total_matches == 0, open_line)
++                open_line = emit_multi_block_human(mut sink, path, data, blk, opts, fmt, e, ms.total_matches == 0, open_line, replay_tail)
+             }
+             pos = blk.full_end
+             ln = blk.first_line + blk.line_count
+@@ -749,7 +743,7 @@ priv fn search_multiline_slice_with(
+             emit_multi_json_block(mut sink, path, data, blk, opts, e)
+         } else {
+             if open_line && blk.start > emitted_end { push_line_term(mut sink, fmt); open_line = false }
+-            open_line = emit_multi_block_human(mut sink, path, data, blk, opts, fmt, e, ms.total_matches == 0, open_line)
++            open_line = emit_multi_block_human(mut sink, path, data, blk, opts, fmt, e, ms.total_matches == 0, open_line, replay_tail)
+         }
+         emitted_end = blk.full_end
+         emitted_ln = blk.first_line + blk.line_count
+@@ -917,7 +911,7 @@ priv fn run_multiline_binary_buf(
+     }
+     let matched: bool = if opts.invert {
+         let spans: Vec<MSpan> = collect_multiline_spans(buf.view_of(), opts, e)?
+-        let ms: MultiScan = build_multi_scan(buf.view_of(), spans.view_of(), .None, false)
++        let ms: MultiScan = build_multi_scan(buf.view_of(), spans.view_of(), .None, false, false)
+         build_inverted_multiline_scan(buf.view_of(), ms, .Some(1), opts.crlf).lines.len() > 0
+     } else {
+         scan_multiline_summary(buf.view_of(), opts, e, Shape.Quiet, .Some(1), false)?.blocks > 0
+diff --git a/apps/bgrep/output/render.blood b/apps/bgrep/output/render.blood
+index aae2bc9..8312785 100644
+--- a/apps/bgrep/output/render.blood
++++ b/apps/bgrep/output/render.blood
+@@ -8,7 +8,8 @@ pub fn json_begin(mut out: std.bytes.Bytes, path: [u8]) {
+     std.bytes.Bytes.push_str(mut out, "}}\n")
+ }
+ 
+-priv fn json_line_record_impl(mut out: std.bytes.Bytes, path: [u8], show_line: bool, number: u64, offset: u64, text: [u8], subs: [Submatch], kind: LineKind, replace: Option<str>, e: Engine, whole_text: bool) {
++/// Appends a `match` or `context` JSON record up to and including the opening `"submatches":[`.
++priv fn json_record_open(mut out: std.bytes.Bytes, path: [u8], show_line: bool, number: u64, offset: u64, text: [u8], kind: LineKind) {
+     std.bytes.Bytes.push_str(mut out, "{\"type\":")
+     let tag: str = if kind is LineKind.Match { "\"match\"" } else { "\"context\"" }
+     std.bytes.Bytes.push_str(mut out, tag)
+@@ -21,28 +22,41 @@ priv fn json_line_record_impl(mut out: std.bytes.Bytes, path: [u8], show_line: b
+     std.bytes.Bytes.push_str(mut out, ",\"absolute_offset\":")
+     push_num(mut out, offset)
+     std.bytes.Bytes.push_str(mut out, ",\"submatches\":[")
+-    let body: [u8] = if whole_text { text } else { text[0..line_body_len(text)] }
+-    let caps: buf<regex.Captures> = match replace {
+-        Option.Some(tpl) => if subs.len > 0 { line_captures_for(body, tpl, e) } else { std.buf.new<regex.Captures>() },
+-        Option.None => std.buf.new<regex.Captures>(),
+-    }
++}
++
++/// Appends `subs[first..last]` (offsets into `text`) relative to the record starting at `base`, and
++/// closes the record [[json_record_open]] opened. Replacements expand over `body`, a prefix of `text`
++/// whose matches `caps` holds.
++priv fn json_submatches(
++    mut out: std.bytes.Bytes, text: [u8], body: [u8], base: u64, subs: [Submatch], first: u64, last: u64,
++    caps: buf<regex.Captures>, replace: Option<str>, e: Engine, mut pcre_cur: PcreReplayCursor,
++) {
+     let rep: std.bytes.Bytes = std.bytes.Bytes.new()
+-    let pcre_cur: PcreReplayCursor = PcreReplayCursor {}
+-    for k in 0..subs.len {
++    for k in first..last {
+         let sm: Submatch = subs[k]
+-        if k > 0 { std.bytes.Bytes.push_byte(mut out, ',') }
++        if k > first { std.bytes.Bytes.push_byte(mut out, ',') }
+         std.bytes.Bytes.push_str(mut out, "{\"match\":")
+         json_data(mut out, text[sm.start..sm.end])
+         if replace is Option.Some(tpl) {
+             rep.clear()
+-            push_expanded_match_cur(mut rep, body, sm, k, caps, tpl, e, mut pcre_cur)
++            // Replay on the selected span when a greedy capture would consume
++            // an extra line from the surrounding multiline block.
++            if k < caps.len() && caps.get(k).group(0) is .Some(bounds)
++                && bounds.0 == sm.start && bounds.1 > sm.end && sm.end <= body.len {
++                let piece = body[sm.start..sm.end]
++                let local_caps = line_captures_for(piece, tpl, e)
++                let local_match = Submatch { start: 0, end: piece.len }
++                push_expanded_match_cur(mut rep, piece, local_match, 0, local_caps, tpl, e, mut pcre_cur)
++            } else {
++                push_expanded_match_cur(mut rep, body, sm, k, caps, tpl, e, mut pcre_cur)
++            }
+             std.bytes.Bytes.push_str(mut out, ",\"replacement\":")
+             json_data(mut out, rep.view_of())
+         }
+         std.bytes.Bytes.push_str(mut out, ",\"start\":")
+-        push_num(mut out, sm.start)
++        push_num(mut out, sm.start - base)
+         std.bytes.Bytes.push_str(mut out, ",\"end\":")
+-        push_num(mut out, sm.end)
++        push_num(mut out, sm.end - base)
+         std.bytes.Bytes.push_byte(mut out, 125u8)
+     }
+     std.bytes.Bytes.push_str(mut out, "]}}\n")
+@@ -50,13 +64,14 @@ priv fn json_line_record_impl(mut out: std.bytes.Bytes, path: [u8], show_line: b
+ 
+ /// Appends one `match` or `context` JSON record for a buffered line (body without its terminator).
+ pub fn json_line_record(mut out: std.bytes.Bytes, path: [u8], show_line: bool, number: u64, offset: u64, text: [u8], subs: [Submatch], kind: LineKind, replace: Option<str>, e: Engine) {
+-    json_line_record_impl(mut out, path, show_line, number, offset, text, subs, kind, replace, e, false)
+-}
+-
+-/// Appends one `match` or `context` JSON record for a multiline `-U` block, expanding `-r`
+-/// templates against the full block text so matches consuming `\n` keep `$0` in bounds.
+-pub fn json_line_record_multi(mut out: std.bytes.Bytes, path: [u8], show_line: bool, number: u64, offset: u64, text: [u8], subs: [Submatch], kind: LineKind, replace: Option<str>, e: Engine) {
+-    json_line_record_impl(mut out, path, show_line, number, offset, text, subs, kind, replace, e, true)
++    json_record_open(mut out, path, show_line, number, offset, text, kind)
++    let body: [u8] = text[0..line_body_len(text)]
++    let caps: buf<regex.Captures> = match replace {
++        Option.Some(tpl) => if subs.len > 0 { line_captures_for(body, tpl, e) } else { std.buf.new<regex.Captures>() },
++        Option.None => std.buf.new<regex.Captures>(),
++    }
++    let pcre_cur: PcreReplayCursor = PcreReplayCursor {}
++    json_submatches(mut out, text, body, 0, subs, 0, subs.len, caps, replace, e, mut pcre_cur)
+ }
+ 
+ /// Formats a monotonic nanosecond duration in ripgrep's JSON `Duration` shape.
+diff --git a/apps/bgrep/output_tests.blood b/apps/bgrep/output_tests.blood
+index 8a5d794..a58227d 100644
+--- a/apps/bgrep/output_tests.blood
++++ b/apps/bgrep/output_tests.blood
+@@ -424,7 +424,7 @@ test "smart-case folds lowercase patterns, keeps uppercase sensitive, and lets t
+     assert !argv_opts(["-S", "Foo"])?.ignore_case
+     assert argv_opts(["--smart-case", "foo\\s+"])?.ignore_case
+     assert argv_opts(["-S", "foo\\D"])?.ignore_case
+-    assert !argv_opts(["-S", "foo\\p{Lu}"])?.ignore_case
++    assert argv_opts(["-S", "foo\\p{Lu}"])?.ignore_case
+     assert !argv_opts(["-S", "Foo\\p{Lu}"])?.ignore_case
+     assert !argv_opts(["-S", "foo\\\\D"])?.ignore_case
+     assert !argv_opts(["-S", "foo[A-Z]"])?.ignore_case
+@@ -1566,6 +1566,54 @@ test "top8 #2: -U / --multiline and --multiline-dotall across plain, -n, -o, -c,
+     assert o_fix == "alpha\nbeta\n"
+ }
+ 
++/// Every `match` record of a `--json` run over `f.txt`, without the part they all share.
++priv fn json_match_records(args: [str], input: str) -> Vec<str> fails { Fault, regex.Refused, std.os.Errno, NotFound } {
++    let shared: str = r#"{"type":"match","data":{"path":{"text":"f.txt"},"lines":{"text":"#
++    let (_, out) = cli_run_slice(args, input, "f.txt", true)?
++    let recs: Vec<str> = Vec.new()
++    for line in out.split("\n") {
++        if std.text.starts_with(line, shared) { recs.push(line[shared.len..line.len].clone()) }
++    }
++    recs
++}
++
++test "-U --json gives each line its own record unless one match crosses the boundary" {
++    let e0: str = r#"{"match":{"text":""},"start":0,"end":0}"#
++    let e1: str = r#"{"match":{"text":""},"start":1,"end":1}"#
++    let e2: str = r#"{"match":{"text":""},"start":2,"end":2}"#
++    let nl2: str = r#"{"match":{"text":"\n"},"start":2,"end":3}"#
++    let line_1: str = r#""ab\n"},"line_number":1,"absolute_offset":0,"submatches":["#
++    let line_2: str = r#""cd\n"},"line_number":2,"absolute_offset":3,"submatches":["#
++    for pat in [r"\W*", r"\s*"] {
++        let recs: Vec<str> = json_match_records(["-U", "--json", pat.clone()], "ab\ncd\n")?
++        assert recs == ["$line_1$e0,$e1,$nl2]}}", "$line_2$e1,$nl2]}}"]
++    }
++    let words: Vec<str> = json_match_records(["-U", "--json", r"\w+\n|x*"], "ab\ncd\n")?
++    let ab: str = r#"{"match":{"text":"ab\n"},"start":0,"end":3}"#
++    let cd: str = r#"{"match":{"text":"cd\n"},"start":0,"end":3}"#
++    assert words == ["$line_1$ab]}}", "$line_2$cd]}}"]
++    let tail: Vec<str> = json_match_records(["-U", "--json", r"b\n|"], "ab\ncd\n")?
++    let b_nl: str = r#"{"match":{"text":"b\n"},"start":1,"end":3}"#
++    assert tail == ["$line_1$e0,$b_nl]}}", "$line_2$e1,$e2]}}"]
++
++    // Lines 1-2 share a record because `b\nc` crosses; line 3 does not join them.
++    let joined: Vec<str> = json_match_records(["-U", "--json", r"b\nc|d\n|"], "ab\ncd\nef\n")?
++    let pair: str = r#""ab\ncd\n"},"line_number":1,"absolute_offset":0,"submatches":["#
++    let cross: str = r#"{"match":{"text":"b\nc"},"start":1,"end":4},{"match":{"text":"d\n"},"start":4,"end":6}"#
++    let line_3: str = r#""ef\n"},"line_number":3,"absolute_offset":6,"submatches":["#
++    assert joined == ["$pair$e0,$cross]}}", "$line_3$e1,$e2]}}"]
++
++    // Captures and look-behind still see the whole block, not just the record's own line.
++    for (engine, pat) in [("--engine=default", r"(b)\n|c(d)|"), ("-P", r"(b)\n|(?<=\nc)(d)|")] {
++        let reps: Vec<str> = json_match_records([engine.clone(), "-U", "--json", "-r", "<$$1$$2>", pat.clone()], "ab\ncd\n")?
++        assert reps.len() == 2 && reps[0].contains(r#""replacement":{"text":"<b>"}"#)
++        assert reps[1].contains(r#""replacement":{"text":"<d>"}"#)
++    }
++    // The record split leaves the statistics alone.
++    let (_, stats) = cli_run_slice(["-U", "--json", r"\W*"], "ab\ncd\n", "f.txt", true)?
++    assert stats.contains(r#""matched_lines":2,"matches":5"#)
++}
++
+ test "multiline output keeps shown and JSON paths across match, context, replace, and JSON" {
+     let input: str = "head\nfoo\nbar\ntail\n"
+     let pat: str = "foo\\nbar"
+@@ -3175,3 +3223,27 @@ test "multiline --crlf zero-span fallback terminators and --vimgrep ANSI clamp m
+     apply_output_defaults(mut o_vlf, env)
+     assert whole_out_color(crlf_data, o_vlf, true)? == "\x1b[0m\x1b[32m1\x1b[0m:\x1b[0m5\x1b[0m:foo\r\n\x1b[0m\x1b[32m2\x1b[0m:\x1b[0m5\x1b[0m:bar\r\n"
+ }
++
++test "greedy JSON replacement respects the selected line" {
++    let rows = json_match_records(["-U", "--json", "-r", "<$$0$$1>", r"(?m)^\s*$"], "b\n\n\nB")?
++    assert rows.len() == 2 && rows[0].contains(r#""replacement":{"text":"<\n>"}"#)
++}
++
++test "multiline vimgrep expands replacements before locating rows and columns" {
++    let (_, capture) = cli_run_slice(["-U", "--vimgrep", "-r", "$2-$1", r"(foo)\n(bar)"],
++        "prefix foo\nbar tail\n", "f.txt", true)?
++    assert capture == "f.txt:1:8:prefix bar-foo tail\n"
++    let input = "skip\nprefix foo\nbar foo\nbar tail\n"
++    let (_, shorter) = cli_run_slice(["-U", "--vimgrep", "-b", "-r", "X", r"foo\nbar"], input, "f.txt", true)?
++    assert shorter == "f.txt:2:8:5:prefix X X tail\nf.txt:2:10:5:prefix X X tail\n"
++    let (_, split) = cli_run_slice(["-U", "--vimgrep", "-b", "-r", "X\nY", r"foo\nbar"], input, "f.txt", true)?
++    assert split == "f.txt:2:8:5:prefix X\nf.txt:3:3:14:Y X\n"
++    let (_, limited) = cli_run_slice(["-U", "--vimgrep", "-b", "-m1", "-r", "X", r"foo\nbar"], input, "f.txt", true)?
++    assert limited == shorter
++    let (_, removed) = cli_run_slice(["-U", "--vimgrep", "-r", "", r"foo\nbar"], "foo\nbar\n", "f.txt", true)?
++    assert removed == ""
++    // Adjacent matches share rewritten line numbers. After a gap the input positions resume.
++    let (_, adjacent) = cli_run_slice(["-U", "--vimgrep", "-b", "-r", "X", r"foo\nbar"],
++        "foo\nbar\nfoo\nbar\nskip\nfoo\nbar\n", "f.txt", true)?
++    assert adjacent == "f.txt:1:1:0:X\nf.txt:2:1:2:X\nf.txt:6:1:21:X\n"
++}
+diff --git a/apps/bgrep/pattern.blood b/apps/bgrep/pattern.blood
+index 0299bd8..c8e52ca 100644
+--- a/apps/bgrep/pattern.blood
++++ b/apps/bgrep/pattern.blood
+@@ -1,4 +1,4 @@
+-/// Smart-case uppercase literal scanning and multi-pattern regex combining/escaping for `bgrep`.
++/// Smart-case literal scanning and multi-pattern regex combining/escaping for `bgrep`.
+ namespace bgrep
+ 
+ /// Whether scalar `sc` is Unicode uppercase (`Lu`): its simple uppercase form is itself and
+@@ -40,7 +40,42 @@ priv fn has_upper_pcre_literal(pat: str) -> bool {
+     false
+ }
+ 
+-/// One open group's `(?x)` whitespace/comment scope for [[regex_has_upper_literal]].
++/// The two facts ripgrep's `AstAnalysis` reads from a pattern for smart case: whether it names
++/// any literal scalar, and whether any of those is uppercase. Class names, assertions, group
++/// names and flag letters are neither.
++@derive(Copy)
++priv struct CaseFacts {
++    priv literal: bool = false,
++    priv upper: bool = false,
++}
++
++@inline
++priv fn CaseFacts.see(mut facts: CaseFacts, upper: bool) {
++    facts.literal = true
++    if upper { facts.upper = true }
++}
++
++/// Records the literal scalar at `at` and returns the next byte.
++@inline
++priv fn CaseFacts.see_at(mut facts: CaseFacts, pat: str, at: u64) -> u64 {
++    let (up, step) = scalar_is_upper(pat, at)
++    CaseFacts.see(mut facts, up)
++    at + step
++}
++
++/// The byte after the first `end` at or past `from`, else the pattern's length.
++@inline
++priv fn case_skip_past(pat: str, from: u64, end: u8) -> u64 {
++    let i: u64 = from
++    while i < pat.len && pat.byte(i) != end { i += 1 }
++    if i < pat.len { i + 1 } else { pat.len }
++}
++
++/// Whether `(?x)` drops `b` from the pattern.
++@inline
++priv fn case_x_space(b: u8) -> bool { b == ' ' || (b >= 9u8 && b <= 13u8) }
++
++/// One open group's `(?x)` whitespace/comment scope for [[case_facts]].
+ @derive(Copy)
+ priv struct CaseScope { priv x_mode: bool }
+ 
+@@ -58,94 +93,79 @@ priv fn case_hex_scalar(pat: str, start: u64, max_digits: u64) -> (u32, u64, u64
+     (v, i, count)
+ }
+ 
+-/// Escapes that name a class, an assertion or a control character: never a literal scalar.
++/// Escapes that name a class or an assertion: never a literal scalar. The control escapes
++/// (`\n`, `\t`, ...) do name one.
+ @inline
+ priv fn case_names_no_literal(b: u8) -> bool {
+     (b == 'd' || b == 'D' || b == 'w' || b == 'W' || b == 's' || b == 'S')
+-        || (b == 'b' || b == 'B' || b == 'A' || b == 'z' || b == 'Z' || b == 'G' || b == 'K')
+-        || (b == 'R' || b == 'X' || b == 'h' || b == 'H' || b == 'v' || b == 'V')
+-        || (b == 'n' || b == 'r' || b == 't' || b == 'f' || b == 'a' || b == 'e')
+-        || (b == 'N' || b == 'C' || (b >= '0' && b <= '9'))
++        || (b == 'b' || b == 'B' || b == 'A' || b == 'z' || b == '<' || b == '>')
+ }
+ 
+-/// One `\` escape at `at`: `(has_upper_literal, next_byte)`. Property names and class
+-/// escapes name no literal; `\x`/`\u`/`\U` escapes and `\Q...\E` text are literals.
+-priv fn case_escape_upper(pat: str, at: u64) -> (bool, u64) {
++/// One `\` escape at `at`: records its literal, if it names one, and returns the next byte.
++priv fn case_escape(pat: str, at: u64, mut facts: CaseFacts) -> u64 {
+     let n: u64 = pat.len
+-    if at + 1 >= n { return (false, n) }
++    if at + 1 >= n { return n }
+     let b: u8 = pat.byte(at + 1)
+-    if b == 'Q' {
+-        let i: u64 = at + 2
+-        while i < n {
+-            if pat.byte(i) == '\\' && i + 1 < n && pat.byte(i + 1) == 'E' { return (false, i + 2) }
+-            let (up, step) = scalar_is_upper(pat, i)
+-            if up { return (true, i + step) }
+-            i += step
+-        }
+-        return (false, n)
+-    }
++    let braced: bool = at + 2 < n && pat.byte(at + 2) == '{'
+     if b == 'p' || b == 'P' {
+-        if at + 2 < n && pat.byte(at + 2) == '{' {
+-            let i: u64 = at + 3
+-            while i < n && pat.byte(i) != '}' { i += 1 }
+-            return (false, if i < n { i + 1 } else { n })
+-        }
+-        return (false, if at + 3 < n { at + 3 } else { n })
++        if braced { return case_skip_past(pat, at + 3, '}') }
++        return if at + 2 < n { at + 2 + std.text.scalar_len(pat.byte(at + 2)) } else { n }
+     }
+     if b == 'x' || b == 'u' || b == 'U' {
+-        let fixed: u64 = if b == 'x' { 2 } else if b == 'u' { 4 } else { 8 }
+-        if at + 2 < n && pat.byte(at + 2) == '{' {
+-            let (v, end, count) = case_hex_scalar(pat, at + 3, 8)
+-            if count > 0 && end < n && pat.byte(end) == '}' {
+-                return (scalar_is_upper_val(v), end + 1)
+-            }
+-            return (false, if end < n { end } else { n })
+-        }
+-        let (v, end, count) = case_hex_scalar(pat, at + 2, fixed)
+-        return (count == fixed && scalar_is_upper_val(v), end)
++        let digits: u64 = if braced || b == 'U' { 8 } else if b == 'u' { 4 } else { 2 }
++        let (v, end, _) = case_hex_scalar(pat, if braced { at + 3 } else { at + 2 }, digits)
++        CaseFacts.see(mut facts, scalar_is_upper_val(v))
++        return if braced { case_skip_past(pat, end, '}') } else { end }
+     }
+-    if case_names_no_literal(b) { return (false, at + 2) }
+-    let (up, step) = scalar_is_upper(pat, at + 1)
+-    (up, at + 1 + step)
++    if case_names_no_literal(b) {
++        // `\b{start}` and its kin name an assertion inside the braces.
++        return if b == 'b' && braced { case_skip_past(pat, at + 3, '}') } else { at + 2 }
++    }
++    CaseFacts.see_at(mut facts, pat, at + 1)
+ }
+ 
+-/// One `[...]` class at `at`: `(has_upper_literal, next_byte)`, where `next_byte` is past
+-/// the closing `]` so a suppressed class still resumes outside it. Literal members count, while
+-/// property names, POSIX classes and nested set classes name no literal.
+-priv fn case_class_upper(pat: str, at: u64) -> (bool, u64) {
++/// One `[...]` class at `at`, nested classes included. Members and range endpoints are literals;
++/// `\p{...}`, `\w`, `[:posix:]` and the `&&`/`--`/`~~` operators are not. Returns the byte past the
++/// closing `]`.
++priv fn case_class(pat: str, at: u64, x_mode: bool, mut facts: CaseFacts) -> u64 {
+     let n: u64 = pat.len
+-    let i: u64 = at + 1
+-    let depth: u64 = 1
+-    let found: bool = false
+-    if i < n && pat.byte(i) == '^' { i += 1 }
+-    if i < n && pat.byte(i) == ']' { i += 1 }
++    let i: u64 = at
++    let depth: u64 = 0
+     while i < n {
+         let c: u8 = pat.byte(i)
++        let next: u8 = if i + 1 < n { pat.byte(i + 1) } else { 0u8 }
+         if c == '\\' {
+-            let (up, next) = case_escape_upper(pat, i)
+-            if up { found = true }
+-            i = next
++            i = case_escape(pat, i, mut facts)
++        } else if c == '[' && depth > 0 && next == ':' {
++            i = case_skip_past(pat, i, ']')
+         } else if c == '[' {
+-            let inner: u8 = if i + 1 < n { pat.byte(i + 1) } else { 0u8 }
+-            if inner == ':' || inner == '.' || inner == '=' {
+-                let j: u64 = i + 2
+-                while j + 1 < n && !(pat.byte(j) == inner && pat.byte(j + 1) == ']') { j += 1 }
+-                i = if j + 1 < n { j + 2 } else { n }
+-            } else {
+-                depth += 1
++            depth += 1
++            i += 1
++            if i < n && pat.byte(i) == '^' { i += 1 }
++            // A leading run of `-`, or a `]` right after the opener, is a member.
++            if i < n && pat.byte(i) == ']' {
++                CaseFacts.see(mut facts, false)
++                i += 1
++            }
++            while i < n && pat.byte(i) == '-' {
++                CaseFacts.see(mut facts, false)
+                 i += 1
+             }
+         } else if c == ']' {
+             depth -= 1
+             i += 1
+-            if depth == 0 { return (found, i) }
++            if depth == 0 { return i }
++        } else if (c == '&' || c == '-' || c == '~') && next == c {
++            i += 2
++        } else if x_mode && case_x_space(c) {
++            i += 1
++        } else if x_mode && c == '#' {
++            i = case_skip_past(pat, i, NL)
+         } else {
+-            let (up, step) = scalar_is_upper(pat, i)
+-            if up { found = true }
+-            i += step
++            i = CaseFacts.see_at(mut facts, pat, i)
+         }
+     }
+-    (found, n)
++    n
+ }
+ 
+ /// Whether `b` is an inline flag letter or the `-` that separates them.
+@@ -154,29 +174,29 @@ priv fn case_flag_char(b: u8) -> bool {
+     b == 'i' || b == 'm' || b == 's' || b == 'u' || b == 'x' || b == 'U' || b == 'R' || b == '-'
+ }
+ 
+-/// Whether `pat` holds an uppercase literal that ripgrep 16.0.0's smart case sees: literals,
+-/// `\x`/`\u`/`\U` escapes, `\Q...\E` text and class members count regardless of inline `(?i)` or
+-/// `(?i:...)`, while group names, `(?#...)` comments, `(?x)` `#...\n` comments, flag letters,
+-/// and property names do not.
+-priv fn regex_has_upper_literal(pat: str) -> bool {
++/// Records the literals of `pat` that ripgrep 16.0.0's smart case sees: plain and escaped scalars
++/// and class members count regardless of inline `(?i)` or `(?i:...)`, while metacharacters,
++/// repetition bounds, class names, group names, flag letters and `(?x)` comments do not.
++/// `pat` must be one the regex engine accepts.
++priv fn case_facts(pat: str, mut facts: CaseFacts) {
+     let n: u64 = pat.len
+     let stack: buf<CaseScope> = std.buf.new<CaseScope>()
+     let x_mode: bool = false
+     let i: u64 = 0
+-    while i < n {
++    while i < n && !facts.upper {
+         let c: u8 = pat.byte(i)
+         if x_mode && c == '#' {
+-            let j: u64 = i + 1
+-            while j < n && pat.byte(j) != NL { j += 1 }
+-            i = if j < n { j + 1 } else { n }
++            i = case_skip_past(pat, i, NL)
++        } else if x_mode && case_x_space(c) {
++            i += 1
+         } else if c == '\\' {
+-            let (up, next) = case_escape_upper(pat, i)
+-            if up { return true }
+-            i = next
++            i = case_escape(pat, i, mut facts)
+         } else if c == '[' {
+-            let (up, next) = case_class_upper(pat, i)
+-            if up { return true }
+-            i = next
++            i = case_class(pat, i, x_mode, mut facts)
++        } else if c == '{' {
++            i = case_skip_past(pat, i, '}')
++        } else if c == '.' || c == '^' || c == '$' || c == '|' || c == '*' || c == '+' || c == '?' {
++            i += 1
+         } else if c == ')' {
+             if stack.len() > 0 {
+                 let f: CaseScope = stack.pop()
+@@ -185,79 +205,59 @@ priv fn regex_has_upper_literal(pat: str) -> bool {
+             i += 1
+         } else if c == '(' && i + 1 < n && pat.byte(i + 1) == '?' {
+             let kind: u8 = if i + 2 < n { pat.byte(i + 2) } else { 0u8 }
+-            if kind == '#' {
+-                let j: u64 = i + 3
+-                while j < n && pat.byte(j) != ')' { j += 1 }
+-                i = if j < n { j + 1 } else { n }
+-            } else if kind == 'P' && i + 3 < n && pat.byte(i + 3) == '<' {
+-                stack.push(CaseScope { x_mode })
+-                let j: u64 = i + 4
+-                while j < n && pat.byte(j) != '>' { j += 1 }
+-                i = if j < n { j + 1 } else { n }
+-            } else if kind == '<' && i + 3 < n && pat.byte(i + 3) != '=' && pat.byte(i + 3) != '!' {
++            if kind == 'P' || kind == '<' {
+                 stack.push(CaseScope { x_mode })
+-                let j: u64 = i + 3
+-                while j < n && pat.byte(j) != '>' { j += 1 }
+-                i = if j < n { j + 1 } else { n }
+-            } else if kind == '<' {
+-                stack.push(CaseScope { x_mode })
+-                i = if i + 4 < n { i + 4 } else { n }
+-            } else if case_flag_char(kind) {
++                i = case_skip_past(pat, i, '>')
++            } else {
+                 let j: u64 = i + 2
+                 let negate: bool = false
+                 let next_x: bool = x_mode
+-                while j < n {
++                while j < n && case_flag_char(pat.byte(j)) {
+                     let f: u8 = pat.byte(j)
+-                    if f == '-' { negate = true; j += 1 }
+-                    else if f == 'x' { next_x = !negate; j += 1 }
+-                    else if case_flag_char(f) { j += 1 }
+-                    else { break }
++                    if f == '-' { negate = true } else if f == 'x' { next_x = !negate }
++                    j += 1
+                 }
+-                if j < n && pat.byte(j) == ':' {
+-                    stack.push(CaseScope { x_mode })
+-                    x_mode = next_x
+-                    i = j + 1
+-                } else {
+-                    x_mode = next_x
+-                    i = if j < n { j + 1 } else { n }
+-                }
+-            } else {
+-                stack.push(CaseScope { x_mode })
+-                i = if i + 3 < n { i + 3 } else { n }
++                if j < n && pat.byte(j) == ':' { stack.push(CaseScope { x_mode }) }
++                x_mode = next_x
++                i = if j < n { j + 1 } else { n }
+             }
+         } else if c == '(' {
+             stack.push(CaseScope { x_mode })
+             i += 1
+         } else {
+-            let (up, step) = scalar_is_upper(pat, i)
+-            if up { return true }
+-            i += step
++            i = CaseFacts.see_at(mut facts, pat, i)
+         }
+     }
+-    false
+ }
+ 
+-priv fn has_upper_literal(pat: str, fixed: bool, engine: RegexEngine) -> bool {
+-    if !fixed {
+-        if engine is RegexEngine.Pcre2 {
+-            return has_upper_pcre_literal(pat)
+-        }
+-        if needs_regex(pat) {
+-            if engine is RegexEngine.Auto {
+-                return try { regex.analyze_runtime(pat)?.has_upper_literal || regex_has_upper_literal(pat) } catch {
+-                    regex.Refused { .. } => if regex.needs_pcre(pat) { has_upper_pcre_literal(pat) } else { true },
+-                }
++/// Smart case for a pattern set, as ripgrep decides it. The default engine folds when the set has
++/// a literal and no uppercase one; PCRE2 folds unless a scalar outside `\` escapes is uppercase. A
++/// set the default engine refuses stays case-sensitive, and `--auto-hybrid-regex` hands a set
++/// that needs PCRE2 to PCRE2 whole.
++priv fn smart_case_folds(patterns: [str], fixed: bool, engine: RegexEngine) -> bool {
++    let facts: CaseFacts = CaseFacts {}
++    let pcre: bool = !fixed && engine is RegexEngine.Pcre2
++    if !fixed && !pcre {
++        for p in patterns {
++            if !needs_regex(p) { continue }
++            let refused: bool = try { let _ = regex.analyze_runtime(p)?; false } catch { regex.Refused { .. } => true }
++            if refused {
++                if !(engine is RegexEngine.Auto) || !regex.needs_pcre(p) { return false }
++                pcre = true
+             }
+-            return try { regex.analyze_runtime(pat)?.has_upper_literal || regex_has_upper_literal(pat) } catch { regex.Refused { .. } => true }
+         }
+     }
+-    let i: u64 = 0
+-    while i < pat.len {
+-        let (up, step) = scalar_is_upper(pat, i)
+-        if up { return true }
+-        i += step
++    for p in patterns {
++        if pcre {
++            if has_upper_pcre_literal(p) { return false }
++        } else if !fixed && needs_regex(p) {
++            case_facts(p, mut facts)
++        } else {
++            let i: u64 = 0
++            while i < p.len && !facts.upper { i = CaseFacts.see_at(mut facts, p, i) }
++        }
+     }
+-    false
++    pcre || (facts.literal && !facts.upper)
+ }
+ 
+ /// Resolves the effective case-folding flag once every flag and pattern has been collected.
+@@ -265,10 +265,7 @@ pub fn resolve_case(mode: CaseMode, patterns: [str], fixed: bool, engine: RegexE
+     match mode {
+         .Sensitive => false,
+         .Insensitive => true,
+-        .Smart => {
+-            for p in patterns { if has_upper_literal(p, fixed, engine) { return false } }
+-            true
+-        },
++        .Smart => smart_case_folds(patterns, fixed, engine),
+     }
+ }
+ 
+diff --git a/apps/bgrep/search/multiline.blood b/apps/bgrep/search/multiline.blood
+index a823d50..5249761 100644
+--- a/apps/bgrep/search/multiline.blood
++++ b/apps/bgrep/search/multiline.blood
+@@ -613,8 +613,9 @@ pub fn scan_records_positive(data: [u8], opts: Options, e: Engine, limit: Option
+ }
+ 
+ /// Groups raw multiline spans into coalesced whole-line [[MultiBlock]]s, computing 1-based line
+-/// numbers, `-c` step counts, and `-m` block budgets in one linear pass.
+-priv fn build_multi_scan(data: [u8], spans: [MSpan], limit: Option<u64>, apply_limit: bool) -> MultiScan {
++/// numbers, `-c` step counts, and `-m` block budgets in one linear pass. With
++/// `join_adjacent`, neighboring lines share one coordinate space for replacement output.
++priv fn build_multi_scan(data: [u8], spans: [MSpan], limit: Option<u64>, apply_limit: bool, join_adjacent: bool) -> MultiScan {
+     let blocks: Vec<MultiBlock> = Vec.new()
+     let c_steps: u64 = 0
+     let limit_hits: u64 = 0
+@@ -633,7 +634,8 @@ priv fn build_multi_scan(data: [u8], spans: [MSpan], limit: Option<u64>, apply_l
+             break true
+         }
+         let ls: u64 = if extends { 0 } else { line_begin(data, sp.start) }
+-        if extends || (nb > 0 && ls < blocks[nb - 1].full_end) {
++        let adjacent = join_adjacent && nb > 0 && ls == blocks[nb - 1].full_end
++        if extends || adjacent || (nb > 0 && ls < blocks[nb - 1].full_end) {
+             let bidx: u64 = nb - 1
+             let old_end: u64 = blocks[bidx].full_end
+             let bstart: u64 = blocks[bidx].start
+diff --git a/apps/bgrep/search.blood b/apps/bgrep/search.blood
+index daa769a..8a91b31 100644
+--- a/apps/bgrep/search.blood
++++ b/apps/bgrep/search.blood
+@@ -448,12 +448,42 @@ priv fn drive_engine<S: MatchSink>(data: [u8], e: Engine, flags: MatchFlags, inn
+     }
+ }
+ 
++/// Only LF boundaries can introduce an additional prefix match. Each candidate
++/// belongs to a distinct line, so no scan to the end of a matched line is needed.
++priv fn count_line_prefixes(data: [u8], lit: [u8]) -> u64 {
++    if lit.len == 0 || data.len < lit.len { return 0 }
++    let total: u64 = if lit_holds(data, 0, lit) { 1 } else { 0 }
++    let last: u64 = data.len - lit.len
++    let at: u64 = 0
++    let lf = std.simd.u8x32.splat(NL)
++    while at + 64u64 <= last {
++        let lo = (std.simd.u8x32.load(data, at) == lf).bitmask()
++        let hi = (std.simd.u8x32.load(data, at + 32u64) == lf).bitmask()
++        let bits: u64 = lo.to_u64() | (hi.to_u64() << 32u64)
++        while bits != 0u64 {
++            if lit_holds(data, at + bits.trailing_zeros() + 1u64, lit) { total += 1 }
++            bits = bits & (bits - 1u64)
++        }
++        at += 64u64
++    }
++    while at < last {
++        if data[at] == NL && lit_holds(data, at + 1u64, lit) { total += 1 }
++        at += 1u64
++    }
++    total
++}
++
+ /// Fast path for unbounded non-word single-literal line counting (exact, ASCII-folded, and `-v`).
+ @inline
+ priv fn try_count_exact_literal(data: [u8], opts: Options, e: Engine, limit: Option<u64>) -> Option<u64> {
+     if opts.word || !(limit is Option.None) || data.len() < 64u64 {
+         return Option.None
+     }
++    if e is Engine.Regex { lit_anchor, .. } && lit_anchor is .Some(la)
++        && la.kind is LitAnchorKind.Start && !la.fold && !opts.ignore_case && !opts.line_regexp {
++        let hits = count_line_prefixes(data, la.lit.view_of())
++        return .Some(if opts.invert { count_lines(data) - hits } else { hits })
++    }
+     let Engine.Literal { needle, fold, probe, has_nl, .. } = e else { return Option.None }
+     if needle.len() == 0u64 { return Option.None }
+     let nv: [u8] = needle.view_of()
+diff --git a/apps/bgrep/walk/par_sched.blood b/apps/bgrep/walk/par_sched.blood
+index f5073cd..3da8b35 100644
+--- a/apps/bgrep/walk/par_sched.blood
++++ b/apps/bgrep/walk/par_sched.blood
+@@ -582,6 +582,7 @@ priv fn run_lean_worker(cfg: LeanWalkCfg, dig_mx: std.sync.Mutex<walk.DigBank>,
+     let kept_files: Vec<walk.RawDirItem> = []
+     let children: Vec<LeanWork> = []
+     let local_stack: Vec<LeanWork> = []
++    let inherited = InheritedRules.new()
+     let ig_scratch: walk.EntryScratch = walk.EntryScratch.new()
+     let glob_scratch: walk.EntryScratch = walk.EntryScratch.new()
+     let shown_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256)
+@@ -660,8 +661,9 @@ priv fn run_lean_worker(cfg: LeanWalkCfg, dig_mx: std.sync.Mutex<walk.DigBank>,
+                                         else if sp.kind is std.sys.FileKind.File { kept_files.push(sp) }
+                                     }
+                                 } else {
+-                                    let dig: walk.DirIgnore = walk.resolve_dig(dig_mx, job.dig_id)
+                                     let dir_is_clean: bool = !(dots.local_git is .Some) && !dots.has_gitignore && !dots.has_ignore && !dots.has_rgignore && !dots.has_fdignore
++                                    let reuse = dir_is_clean && job.dig_id != 0u64
++                                    let dig = inherited.acquire(dig_mx, job.dig_id, reuse)
+                                     if job.depth > 0u32 && !dir_is_clean {
+                                         let werrs: Vec<str> = []
+                                         let _ = dig.extend_in_dir_options(dir, job.path_cstr.view_of()[0..path_len], rel_v, dots, gitignore_policy(cfg.opts), ignore_opts(cfg.opts), mut werrs)
+@@ -681,7 +683,9 @@ priv fn run_lean_worker(cfg: LeanWalkCfg, dig_mx: std.sync.Mutex<walk.DigBank>,
+                                             else { kept_files.push(sp) }
+                                         }
+                                     }
+-                                    if kept_dirs.len() > 0u64 && !(job.depth > 0u32 && job.dig_id == 0u64 && dir_is_clean) {
++                                    if reuse {
++                                        sub_dig = inherited.finish(dig_mx, job.dig_id, move dig, kept_dirs.len())
++                                    } else if kept_dirs.len() > 0u64 && !(job.depth > 0u32 && job.dig_id == 0u64 && dir_is_clean) {
+                                         sub_dig = walk.publish_dig(dig_mx, move dig, kept_dirs.len())
+                                     } else {
+                                         let _ = move dig
+diff --git a/apps/bgrep/walk/unsorted.blood b/apps/bgrep/walk/unsorted.blood
+index 3510e75..76712f6 100644
+--- a/apps/bgrep/walk/unsorted.blood
++++ b/apps/bgrep/walk/unsorted.blood
+@@ -3,6 +3,34 @@
+ /// pre-seeded multi-root support, and bounded 64 KiB per-worker output/scratch buffers.
+ namespace bgrep
+ 
++/// One private copy per worker, identified by the bank's generation-checked key.
++/// A clean directory passes its live job reference to its children unchanged.
++pub struct InheritedRules { priv key: u64, priv rules: walk.DirIgnore }
++
++pub fn InheritedRules.new() -> InheritedRules {
++    InheritedRules { key: 0, rules: walk.DirIgnore.root(false) }
++}
++
++pub fn InheritedRules.acquire(mut cache: InheritedRules, bank: std.sync.Mutex<walk.DigBank>, key: u64, reuse: bool) -> walk.DirIgnore {
++    if !reuse { return walk.resolve_dig(bank, key) }
++    if cache.key == key {
++        cache.key = 0
++        return std.mem.replace<walk.DirIgnore>(mut cache.rules, walk.DirIgnore.root(false))
++    }
++    bank.with(|mut state: walk.DigBank| -> walk.DirIgnore { walk.DigBank.snapshot(state, key) })
++}
++
++pub fn InheritedRules.finish(mut cache: InheritedRules, bank: std.sync.Mutex<walk.DigBank>, key: u64, move rules: walk.DirIgnore, children: u64) -> u64 {
++    cache.key = key
++    cache.rules = move rules
++    if children == 0 {
++        walk.release_dig(bank, key)
++        return 0
++    }
++    if children > 1 { walk.retain_dig(bank, key, children - 1) }
++    key
++}
++
+ /// Settings shared by every worker of one unsorted work-stealing pool.
+ @derive(Copy)
+ priv struct UnsortedWalk {
+@@ -433,6 +461,7 @@ priv fn run_unsorted_worker(
+     let subs: Vec<walk.RawDirItem> = []
+     let child_work: Vec<UnsortedWork> = []
+     let local_stack: Vec<UnsortedWork> = []
++    let inherited = InheritedRules.new()
+     let ig_scratch: walk.EntryScratch = walk.EntryScratch.new()
+     let glob_scratch: walk.EntryScratch = walk.EntryScratch.new()
+     let ub: UnsortedBuf = UnsortedBuf {
+@@ -559,9 +588,10 @@ priv fn run_unsorted_worker(
+                         },
+                         .Ok(d) => d,
+                     }
+-                    let dig: walk.DirIgnore = walk.resolve_dig(dig_mx, job.dig_id)
+                     let dir_is_clean: bool = !(dots.local_git is .Some) && !dots.has_gitignore && !dots.has_ignore && !dots.has_rgignore && !dots.has_fdignore
+-                    if !wcfg.opts.no_ignore && job.depth > 0u32 {
++                    let reuse = dir_is_clean && job.dig_id != 0u64
++                    let dig = inherited.acquire(dig_mx, job.dig_id, reuse)
++                    if !dir_is_clean && !wcfg.opts.no_ignore && job.depth > 0u32 {
+                         let werrs: Vec<str> = []
+                         let _ = dig.extend_in_dir_options(dir, job.path_cstr.view_of()[0..flen], job.path_cstr.view_of()[ro..flen], dots, gitignore_policy(wcfg.opts), ignore_opts(wcfg.opts), mut werrs)
+                         resolve_walk_errors(mut werrs)
+@@ -612,7 +642,9 @@ priv fn run_unsorted_worker(
+                             child_snap_ok = false
+                         }
+                     }
+-                    if subs.len() > 0 {
++                    if reuse {
++                        sub_dig = inherited.finish(dig_mx, job.dig_id, move dig, subs.len())
++                    } else if subs.len() > 0 {
+                         sub_dig = walk.publish_dig(dig_mx, move dig, subs.len())
+                     } else {
+                         let _ = move dig

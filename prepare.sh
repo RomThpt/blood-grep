@@ -35,10 +35,24 @@ fi
 export HOME="$root/.local/home"
 export PATH="$bin:$PATH"
 blood --version
+patch=patches/bgrep.patch
+if git apply --check --directory=.local/src "$patch" 2>/dev/null; then
+  (
+    cd .local/src
+    blood load .
+    blood build --release bgrep.main -o ../bgrep-original
+  )
+  git apply --directory=.local/src "$patch"
+elif ! git apply --reverse --check --directory=.local/src "$patch"; then
+  echo "Source tree differs from the expected revision. Use a fresh clone." >&2
+  exit 1
+fi
 (
   cd .local/src
   blood load .
-  blood build --release bgrep.main -o ../../bgrep
+  blood check apps/bgrep/
+  blood test apps/bgrep/
+  blood build --release bgrep.main -o ../bgrep-candidate
 )
 (
   cd corpus
@@ -49,4 +63,6 @@ blood --version
   blood build --release bdev.main -o ../.local/generate
 )
 .local/generate
+cp .local/bgrep-candidate .local/bgrep-ready
+mv .local/bgrep-ready ./bgrep
 ./bgrep --version

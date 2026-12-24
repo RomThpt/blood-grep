@@ -1,59 +1,69 @@
 # bgrep face à ripgrep
 
-Sur un journal de 50 Mo, **bgrep trouve les 28 166 lignes de la regex de Blood en 13,07 ms**, contre 32,58 ms pour ripgrep. Le classement s’inverse pour compter les lignes commençant par `2026-`. Ce dépôt permet de rejouer les deux recherches avec les mêmes données et de vérifier les résultats avant de comparer les temps.
+Cette version de **bgrep 0.1.9** corrige trois écarts avec ripgrep 16 et accélère le comptage des lignes commençant par un texte fixe. Sur un journal de 503 Mo, compter les lignes qui commencent par `2026-` prend **35,43 ms**, contre 251,70 ms avec la version d’origine et 129,58 ms avec ripgrep.
 
-## Reproduire les mesures
+Le [correctif Blood](patches/bgrep.patch) s’applique à [Blood v0.0.22](https://github.com/anomalyco/blood/tree/0d07ddcf89721ce27cff19f8a346029fc0f28937). Il s’agit d’une variante locale. Les deux binaires conservent le numéro de version amont.
 
-Prévoir Python 3.10 ou plus récent, ripgrep (`rg`), la CLI GitHub authentifiée (`gh`), Bash, tar et les [outils de compilation de Blood](https://github.com/anomalyco/blood/tree/v0.0.22#get-started). Environ 4 Go d’espace libre sont nécessaires sur macOS avec les caches de compilation et les tests.
+## Compiler et tester
+
+Prévoir Python 3.10 ou plus récent, ripgrep 16, Git, la CLI GitHub authentifiée (`gh`), Bash, tar et les [outils de compilation de Blood](https://github.com/anomalyco/blood/tree/v0.0.22#get-started). Réserver environ 4 Go d’espace libre pour les sources, les caches et les tests.
 
 ```sh
 gh repo clone RomThpt/blood-grep
 cd blood-grep
 bash prepare.sh
 python3 -m unittest -v
-python3 bench.py
-python3 bench.py --scale 10
+./bgrep -n -m 5 '^2026-' log50m.txt
 ```
 
-La préparation télécharge [Blood v0.0.22](https://github.com/anomalyco/blood/tree/0d07ddcf89721ce27cff19f8a346029fc0f28937), vérifie l’archive du compilateur avec les sommes publiées, compile `bgrep` en mode release et génère le journal en Blood. Le compilateur reste dans `.local/`. La procédure a été testée sur macOS Apple Silicon. Les cibles Linux du script restent à vérifier.
+Le script vérifie l’archive du compilateur avec les sommes publiées, compile la référence dans `.local/bgrep-original`, applique le correctif et exécute les tests de bgrep avant de produire `./bgrep`. Le générateur écrit `log50m.txt`. Aucune installation globale n’est nécessaire. La procédure a été vérifiée sur macOS Apple Silicon. Les cibles Linux restent à tester.
 
-Pour voir les cinq premières correspondances de la recherche publiée par Blood, lancer la commande suivante.
+## Comparer les recherches
 
 ```sh
-./bgrep --no-config -j1 -m 5 'svc-(0[0-9]|1[0-5]).*ms=[89][0-9]{2}' log50m.txt
+python3 bench.py
+python3 bench.py --scale 10
+python3 bench_tree.py
 ```
 
-## Résultats du 24 décembre 2026
-
-Mesures locales sur macOS arm64, bgrep 0.1.9 et ripgrep 16.0.0. Les colonnes donnent les médianes en millisecondes. Une valeur plus basse indique une recherche plus rapide.
+Mesures locales du 24 décembre 2026 sur macOS arm64. Les temps sont des médianes en millisecondes. Pour chaque taille, la première colonne correspond à la variante corrigée et la seconde à ripgrep 16.0.0.
 
 | Recherche | bgrep 50 Mo | rg 50 Mo | bgrep 503 Mo | rg 503 Mo |
 |---|---:|---:|---:|---:|
-| Regex de Blood, lignes complètes | **13,07** | 32,58 | **102,88** | 292,42 |
-| Même regex, comptage | **13,25** | 31,59 | **106,89** | 274,43 |
-| Texte rare `-F NEEDLE_A` | **5,46** | 6,49 | **31,97** | 40,20 |
-| Comptage `-c ERROR` | **6,50** | 7,01 | **42,92** | 45,61 |
-| Début de ligne `-c '^2026-'` | 27,39 | **15,65** | 251,70 | **130,70** |
-| Même texte sans ancre `-c '2026-'` | 13,84 | 13,85 | 117,23 | 113,00 |
+| Regex de Blood, lignes complètes | 13,12 | 33,08 | 104,71 | 293,98 |
+| Même regex, comptage | 13,18 | 31,42 | 107,48 | 276,91 |
+| Texte rare `-F NEEDLE_A` | 5,82 | 7,25 | 33,33 | 41,88 |
+| Comptage `-c ERROR` | 6,73 | 7,69 | 44,35 | 47,11 |
+| Début de ligne `-c '^2026-'` | 5,78 | 16,04 | 35,43 | 129,58 |
+| Même texte sans ancre `-c '2026-'` | 13,96 | 14,32 | 116,83 | 113,11 |
 
-Le gain sur la regex reste visible quand on ne demande que le nombre de correspondances. Les deux dernières lignes isolent un autre comportement. Toutes les lignes commencent par `2026-`, donc retirer `^` conserve le résultat. Sur 503 Mo, le temps de bgrep passe de 251,70 à 117,23 ms. Une piste consiste à profiler [le traitement des préfixes ancrés](https://github.com/anomalyco/blood/blob/v0.0.22/apps/bgrep/search.blood#L286-L325) et à comparer le coût par ligne. Ces mesures seules ne permettent pas d’attribuer l’écart à une fonction précise.
+Le [benchmark initial](https://github.com/RomThpt/blood-grep/tree/f35391bf05c0dd2d543e0f0125026c32a021ed9d) et ces mesures proviennent de sessions distinctes. Le nouveau compteur repère les sauts de ligne par blocs de 64 octets avec des instructions SIMD et vérifie le préfixe à chaque début de ligne possible. Il traite séparément la première ligne et la fin du bloc. Les recherches qui demandent des positions, un maximum de résultats ou une comparaison insensible à la casse gardent le parcours général.
 
-## Protocole et limites
+### Parcours parallèle et fichiers ignorés
+
+Le test crée 10 000 fichiers de données et des règles imbriquées qui en laissent passer 8 200. Pour chaque commande, les trois outils reçoivent le même nombre de threads. Le script trie leurs sorties après la mesure et compare toutes les lignes, doublons compris. Il effectue deux tours de chauffe par outil et dix mesures dans un ordre alterné.
+
+| Commande | Original | Corrigé | rg |
+|---|---:|---:|---:|
+| `--files -j1` | 18,19 | 18,14 | 21,06 |
+| `--files -j8` | 11,85 | 11,55 | 16,46 |
+| `-c NEEDLE_A -j1` | 106,87 | 108,07 | 208,76 |
+| `-c NEEDLE_A -j8` | 61,97 | 61,81 | 128,54 |
+
+Chaque worker des deux parcours parallèles non triés conserve une copie des règles héritées, identifiée par la clé du gestionnaire de règles. Un dossier qui définit ses propres règles reprend le chemin habituel. Le gain est faible ici. Sur une seconde arborescence de 16 000 fichiers et 500 règles inspirée de [#2554](https://github.com/anomalyco/blood/issues/2554), la médiane de `--files -j12` est passée de 19,58 à 17,59 ms. Le parcours trié reste inchangé.
+
+### Protocole et limites
 
 - Le [jeu de référence](https://github.com/anomalyco/blood-benchmarks/blob/a093f1b164ce82a11b5e2d418816631dace3a19e/results/v0.0.17/cli-suite.json) correspond à `corpus_log_regex_1t_pipe`. Le script vérifie le SHA-256 des 50 347 177 octets du journal. L’option `--scale 10` concatène dix copies dans un fichier temporaire. Elle augmente la taille sans diversifier les données.
-- Les deux outils reçoivent `--no-config -j1`. Une exécution de référence de rg précède deux passages de chauffe par outil et vingt passages mesurés dans l’ordre bgrep, rg, rg, bgrep. Chaque sortie est comparée octet par octet à la référence. Un résultat inattendu interrompt la mesure. Pour `-c`, seul le nombre est comparé.
-- Le temps inclut la création du processus et la lecture de sa sortie par Python. Les fichiers sont en cache. Les processeurs ne sont pas réservés et les petits écarts peuvent provenir du bruit de mesure. Le [protocole amont](https://github.com/anomalyco/blood-benchmarks/blob/main/METHODOLOGY.md) et les versions utilisées diffèrent. Ces chiffres comparent deux exécutables sur ces recherches.
+- Les deux outils reçoivent `--no-config -j1`. Une exécution de référence de rg précède deux passages de chauffe par outil et vingt passages mesurés dans l’ordre bgrep, rg, rg, bgrep. Chaque sortie est comparée octet par octet à la référence. Pour `-c`, seul le nombre est comparé.
+- Le temps inclut la création du processus et la lecture de sa sortie par Python. Les fichiers sont en cache. Les processeurs ne sont pas réservés et les petits écarts peuvent provenir du bruit de mesure. Voir les [limites du protocole](https://github.com/anomalyco/blood/issues/2183) et la [comparaison du parallélisme](https://github.com/anomalyco/blood/issues/2595).
 
-## Compatibilité et pistes de travail
+## Compatibilité et attribution
 
-Trois écarts avec rg 16 ont été reproduits sur bgrep 0.1.9. Les six recherches chronométrées ne les déclenchent pas.
+Les [tests différentiels](test_bgrep.py) vérifient les cas suivants avec le binaire local et rg 16. Ils ne garantissent pas la parité sur toutes les options.
 
-| Issue Blood | Observation locale |
-|---|---|
-| [#2756](https://github.com/anomalyco/blood/issues/2756) | Avec `-S` et `\p{Ll}`, bgrep renvoie six lignes et rg quatre sur l’exemple de l’issue. |
-| [#2758](https://github.com/anomalyco/blood/issues/2758) | Avec `-U --json`, bgrep regroupe deux lignes dans un seul enregistrement de correspondance. |
-| [#2700](https://github.com/anomalyco/blood/issues/2700) | Avec `-U --vimgrep -r`, bgrep affiche la première ligne originale et omet le remplacement multiligne. |
+- [#2756](https://github.com/anomalyco/blood/issues/2756#issuecomment-8018881837) reprend le correctif de liqdmetal pour distinguer les littéraux des noms de propriétés Unicode avec `-S`.
+- [#2758](https://github.com/anomalyco/blood/issues/2758#issuecomment-8018883633) adapte le correctif de liqdmetal pour séparer les enregistrements JSON par ligne quand aucune correspondance ne traverse la séparation. Un test supplémentaire vérifie les remplacements gourmands entre lignes vides.
+- [#2700](https://github.com/anomalyco/blood/issues/2700) adapte le [correctif de cz-aldabra](https://github.com/cz-aldabra/blood/commit/4c6ec844e892d0ea4c203d454efa05d034ee9771) pour appliquer les remplacements avant de calculer les colonnes de `--vimgrep`. Les correspondances vides en début de ligne sont aussi testées pour [#2759](https://github.com/anomalyco/blood/issues/2759).
 
-La prochaine comparaison utile porterait sur une arborescence réelle, avec le même nombre de threads et des sorties triées après la mesure. Voir [#2183 sur la durée des mesures](https://github.com/anomalyco/blood/issues/2183), [#2595 sur le parallélisme](https://github.com/anomalyco/blood/issues/2595) et [#2554 sur les fichiers .gitignore imbriqués](https://github.com/anomalyco/blood/issues/2554).
-
-Le générateur du journal provient de [Blood](https://github.com/anomalyco/blood/blob/v0.0.22/apps/bdev/bench/cli/corpus.blood), sous [licence MIT](corpus/LICENSE).
+Les sources amont de [bgrep](https://github.com/anomalyco/blood/tree/v0.0.22/apps/bgrep) et du [générateur](https://github.com/anomalyco/blood/blob/v0.0.22/apps/bdev/bench/cli/corpus.blood) sont distribuées sous [licence MIT](patches/LICENSE).
