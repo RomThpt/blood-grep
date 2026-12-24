@@ -1,0 +1,47 @@
+diff --git a/apps/bgrep/main.blood b/apps/bgrep/main.blood
+index fec89be..2b58922 100644
+--- a/apps/bgrep/main.blood
++++ b/apps/bgrep/main.blood
+@@ -674,4 +674,30 @@ pub fn regex_error(from: u64, to: u64, why: str) -> u8 needs { std.sys.Stdio } {
+ 
++/// Only an explicit first argument starts the optional semantic helper.
++priv fn semantic_search(move argv: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Process, std.sys.Stdio } {
++    let program = std.bytes.Bytes.new()
++    program.push_str("bgrep-sem")
++    argv[0] = move program
++    let opts = std.sys.SpawnOptions {
++        stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
++    }
++    try {
++        match std.sys.run_raw_inherit(std.sys.RawCommand.new(move argv), opts)? {
++            .Code { code } => code,
++            .Signal { number } => 128u8 + number,
++            .Unknown => 2u8,
++        }
++    } catch {
++        std.sys.IoError { .. } => {
++            std.sys.Stdio.eprintln("bgrep: cannot launch bgrep-sem. Run bash setup-semantic.sh and check PATH.")
++            2u8
++        },
++    }
++}
++
+ pub fn main() -> u8 {
+     provide { walk.DarwinBulkSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.os.Libc, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live } {
++        let raw_args: Vec<std.bytes.Bytes> = std.os.args_bytes()
++        if raw_args.len() > 0 && std.bytes.eq(raw_args[0].view_of(), b"--sem") {
++            return semantic_search(move raw_args)
++        }
+         let guard: Option<std.sys.SigpipeGuard> = try {
+@@ -681,3 +707,2 @@ pub fn main() -> u8 {
+         }
+-        let raw_args: Vec<std.bytes.Bytes> = std.os.args_bytes()
+         let outcome: MainExit = try {
+diff --git a/apps/bgrep/cli/parse.blood b/apps/bgrep/cli/parse.blood
+index 6f82057..5701e5c 100644
+--- a/apps/bgrep/cli/parse.blood
++++ b/apps/bgrep/cli/parse.blood
+@@ -722,2 +722,2 @@ pub const HELP_TEXT: str = "Recursive line-oriented searcher written in Blood.\n
+ /// The full `--help` text: [[VERSION_TEXT]] heads it, so the header and `--version` cannot drift.
+-pub fn help_text() -> str { "$VERSION_TEXT\n$HELP_TEXT" }
++pub fn help_text() -> str { "$VERSION_TEXT\n$HELP_TEXT\n\nSEMANTIC SEARCH (optional):\n  bgrep --sem QUERY [DIRECTORY] [--limit N] [--json]\n  bgrep --sem --index DIRECTORY" }
