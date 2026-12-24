@@ -18,6 +18,50 @@ python3 -m unittest -v
 
 Le script vérifie l’archive du compilateur avec les sommes publiées, compile la référence dans `.local/bgrep-original`, applique le correctif et exécute les tests de bgrep avant de produire `./bgrep`. Le générateur écrit `log50m.txt`. Aucune installation globale n’est nécessaire. La procédure a été vérifiée sur macOS Apple Silicon. Les cibles Linux restent à tester.
 
+## Recherche sémantique locale
+
+Quand le nom d’une fonction est inconnu, utiliser une courte description en anglais. Le premier argument `--sem` lance un module Python isolé depuis Blood. La recherche classique reste entièrement native.
+
+```sh
+# Après la compilation, avec uv installé
+bash setup-semantic.sh
+export PATH="$PWD:$HOME/.local/bin:$PATH"
+bgrep --sem --index .local/src/apps/bgrep
+bgrep --sem "search compressed files" .local/src/apps/bgrep
+bgrep --sem "smart case" .local/src/apps/bgrep --json --limit 3
+```
+
+L’installation crée `~/.local/bin/bgrep-sem` et un environnement Python 3.13 sous `~/.local/share/blood-grep`. Elle récupère [Jina Embeddings v2 Base Code](https://huggingface.co/jinaai/jina-embeddings-v2-base-code/tree/516f4baf13dec4ddddda8631e019b5737c8bc250) au format ONNX quantifié, vérifie les empreintes SHA-256 du modèle et du tokenizer, puis exécute les recherches hors ligne sur CPU. Pour réutiliser les deux fichiers déjà téléchargés, passer leur dossier à `bash setup-semantic.sh`. Relancer le script après modification de `semantic.py`.
+
+Chaque requête vérifie le contenu des fichiers et ne recalcule que les vecteurs des fichiers nouveaux ou modifiés. `--index` permet de préparer le cache et de lire les compteurs. Les fichiers supprimés ou devenus ignorés sont retirés. Les bases SQLite se trouvent sous `$XDG_CACHE_HOME/bgrep` ou `~/.cache/bgrep`, une par répertoire résolu et version du modèle. Elles contiennent des chemins, des noms de symboles, des lignes de début et de fin, des empreintes et des vecteurs. Le code source complet n’y est pas copié.
+
+Le parcours suit `bgrep --files` avec les exclusions Git, y compris hors dépôt. Il retient les fichiers UTF-8 reconnus par [la liste des extensions](semantic.py) jusqu’à 1 Mio, sans suivre les liens symboliques. Le découpage utilise des déclarations et des fenêtres de 24 lignes. Seuls les 160 premiers jetons de chaque entrée sont encodés. Plusieurs fenêtres peuvent appartenir à la même fonction.
+
+Le classement combine similarité cosinus et recouvrement des mots du symbole. Le score peut dépasser 1. Les cinq premiers résultats par défaut indiquent le chemin relatif, les lignes inclusives, le symbole détecté et le score. `--json` écrit un objet par ligne. `--limit` accepte 1 à 100. Utiliser `--` avant une requête commençant par un tiret.
+
+### Essai sur les sources de bgrep
+
+Pour chaque requête, une réussite exige que **la ligne de déclaration attendue** apparaisse dans l’un des cinq premiers résultats du bon fichier. [Le script](bench_semantic.py) contient les six cibles et leurs trois formulations.
+
+| Moteur | Anglais court | Anglais long | Français | Médiane en anglais court |
+| --- | ---: | ---: | ---: | ---: |
+| bgrep avec Jina Code | 6/6 | 5/6 | 1/6 | 333 ms |
+| ck 0.7.11 avec bge-small, `--sem` | 4/6 | 0/6 | 0/6 | 146 ms |
+| ck 0.7.11 avec bge-small, `--hybrid` | 4/6 | 0/6 | 0/6 | 150 ms |
+
+Mesure locale sur macOS Apple Silicon, 61 fichiers identiques avant application de `semantic.patch`, une exécution par requête après échauffement, lancement du processus inclus. L’indexation initiale a pris 106 s avec bgrep et 131 s avec ck. La seconde indexation bgrep a réutilisé les 61 fichiers en 0,44 s. Ce petit échantillon favorise les requêtes proches des noms anglais. Les modèles et les découpages diffèrent. Ces résultats ne prédisent pas ceux d’autres dépôts.
+
+Pour reproduire sur une copie de travail neuve, conserver le `PATH` ci-dessus. Les deux dernières commandes supposent que ck et son modèle sont installés et créent un index ck sur la copie.
+
+```sh
+sample=$(mktemp -d .local/sample.XXXXXXXX)
+cp -R .local/src/apps/bgrep "$sample/source"
+git apply -R -p3 --directory="$sample/source" patches/semantic.patch
+python3 bench_semantic.py bgrep "$sample/source"
+python3 bench_semantic.py sem "$sample/source"
+python3 bench_semantic.py hybrid "$sample/source"
+```
+
 ## Comparer les recherches
 
 ```sh

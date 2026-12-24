@@ -47,6 +47,13 @@ elif ! git apply --reverse --check --directory=.local/src "$patch"; then
   echo "Source tree differs from the expected revision. Use a fresh clone." >&2
   exit 1
 fi
+patch=patches/semantic.patch
+if git apply --check --directory=.local/src "$patch" 2>/dev/null; then
+  git apply --directory=.local/src "$patch"
+elif ! git apply --reverse --check --directory=.local/src "$patch"; then
+  echo "Unexpected semantic patch state. Use a fresh clone." >&2
+  exit 1
+fi
 (
   cd .local/src
   blood load .
