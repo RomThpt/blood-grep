@@ -12,6 +12,8 @@ python3 bench.py --scale 10
 python3 bench_tree.py
 ```
 
+Pour le [serveur Codex](codex/README.md), installer l’environnement isolé puis lancer `ruff check codex`, `mypy --strict --python-executable "$base/codex-env/bin/python" codex/*.py` et `"$base/codex-env/bin/python" -B -m unittest discover -s codex -v`. Réserver stdout aux messages MCP. Garder les tests d’indexation dans le répertoire temporaire.
+
 Le script vérifie les sources attendues avant d’appliquer le correctif. Sur un nouveau clone, il compile d’abord le binaire amont dans `.local/bgrep-original`. Conserver cette référence intacte. La version corrigée est `./bgrep`. Les deux annoncent 0.1.9. Ne pas modifier le journal pour améliorer un score.
 
 ## Travailler sur les correctifs
