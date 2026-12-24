@@ -58,6 +58,10 @@ Chaque worker des deux parcours parallèles non triés conserve une copie des r�
 - Les deux outils reçoivent `--no-config -j1`. Une exécution de référence de rg précède deux passages de chauffe par outil et vingt passages mesurés dans l’ordre bgrep, rg, rg, bgrep. Chaque sortie est comparée octet par octet à la référence. Pour `-c`, seul le nombre est comparé.
 - Le temps inclut la création du processus et la lecture de sa sortie par Python. Les fichiers sont en cache. Les processeurs ne sont pas réservés et les petits écarts peuvent provenir du bruit de mesure. Voir les [limites du protocole](https://github.com/anomalyco/blood/issues/2183) et la [comparaison du parallélisme](https://github.com/anomalyco/blood/issues/2595).
 
+## Recherche dans Codex
+
+Le [serveur MCP local](codex/README.md) fournit l’outil `code_search` pour rechercher du texte, utiliser des expressions régulières et lister des fichiers. Le mode sémantique est disponible avec un binaire compatible et un index local.
+
 ## Compatibilité et attribution
 
 Les [tests différentiels](test_bgrep.py) vérifient les cas suivants avec le binaire local et rg 16. Ils ne garantissent pas la parité sur toutes les options.
