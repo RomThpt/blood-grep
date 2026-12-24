@@ -1,0 +1,12 @@
+namespace bdev
+
+/// Reproduit uniquement le journal du benchmark officiel.
+pub fn main() needs { std.sys.Fs } fails { std.sys.IoError } {
+    let log = cli_gen_log()
+    std.sys.Fs.write_atomic("log50m.txt", log.view_of())?
+}
+
+test "le journal contient exactement 50 347 177 octets" {
+    let log = cli_gen_log()
+    assert log.view_of().len() == 50347177u64
+}

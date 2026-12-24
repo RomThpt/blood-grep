@@ -1,0 +1,64 @@
+/// Log generator from Anomaly's Blood v0.0.22, apps/bdev/bench/cli/corpus.blood.
+namespace bdev;
+
+/// One step of the corpus generator's paired LCGs.
+@derive(Copy, std.Eq, std.Show)
+pub struct CliLcg {
+    s1: u64,
+    s2: u64,
+}
+
+/// Advances `g` and answers the next `r`.
+priv fn cli_lcg_next(mut g: CliLcg) -> u64 {
+    g.s1 = (g.s1 * 251u64 + 11u64) % 32749u64
+    g.s2 = (g.s2 * 241u64 + 7u64) % 32719u64
+    g.s1 * 32719u64 + g.s2
+}
+
+/// Appends `x` in decimal, zero-padded to `width` digits (`%0Nd`).
+priv fn cli_push_pad(mut b: std.bytes.Bytes, x: u64, width: u64) {
+    let digits: u64 = 1u64
+    let v: u64 = x
+    while v >= 10u64 {
+        v = v / 10u64
+        digits += 1u64
+    }
+    while digits < width {
+        b.push_byte('0')
+        digits += 1u64
+    }
+    b.push_u64(x)
+}
+
+/// `log50m.txt`: 500,000 structured log lines with an `ERROR`/`WARN`/`DEBUG`/`INFO` mix.
+pub fn cli_gen_log() -> std.bytes.Bytes {
+    let words: [str; 12] = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa", "lambda", "mu"]
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(56000000u64)
+    let g: CliLcg = CliLcg { s1: 7u64, s2: 11u64 }
+    for i in 0..500000u64 {
+        let r: u64 = cli_lcg_next(mut g)
+        let m: u64 = r % 20u64
+        let lvl: str = if m == 0u64 { "ERROR" } else if m == 1u64 { "WARN" } else if m == 2u64 { "DEBUG" } else { "INFO" }
+        b.push_str("2026-12-10T12:")
+        cli_push_pad(mut b, (i / 60u64) % 60u64, 2u64)
+        b.push_byte(':')
+        cli_push_pad(mut b, i % 60u64, 2u64)
+        b.push_str("Z level=")
+        b.push_str(lvl)
+        b.push_str(" svc=svc-")
+        cli_push_pad(mut b, r % 32u64, 2u64)
+        b.push_str(" host=node-")
+        cli_push_pad(mut b, r % 128u64, 3u64)
+        b.push_str(" req=")
+        cli_push_pad(mut b, i % 10000000u64, 7u64)
+        b.push_str(" ms=")
+        cli_push_pad(mut b, r % 900u64 + 1u64, 3u64)
+        b.push_str(" trace=")
+        b.push_hex(r, 8u64, std.enc.Case.Lower)
+        b.push_str(" msg=")
+        b.push_str(words[r % 12u64])
+        if i % 997u64 == 0u64 { b.push_str(" NEEDLE_A") }
+        b.push_byte('\n')
+    }
+    b
+}

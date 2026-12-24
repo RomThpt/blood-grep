@@ -1,0 +1,4 @@
+Package {
+    name: "bdev"
+    entry: "bdev.main"
+}
